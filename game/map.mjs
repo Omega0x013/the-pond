@@ -31,8 +31,8 @@ export const LILY_LAYERS = [
 
 export const CHUNK_SIZE = 1024;
 const CHUNK_DISC_RADIUS = 175;
-const CHUNK_DISC_TRIES = 5;
-const CHUNK_MARGIN = 25;
+// Allow more attempts to keep the original density after cropping the padding.
+const CHUNK_DISC_TRIES = 8;
 
 export const LILY_RADIUS_MEAN = 45;
 // const LILY_SIZE_STDEV = 2.5;
@@ -111,7 +111,7 @@ export function ChunkIndex(chunkX, chunkY) {
 
 
 /**
- * Find the 5x5 grid of chunks nearby. Writes into result, returning number of chunks written
+ * Find the nearby chunks. Writes into result, returning number of chunks written
  * @param {Map<number, Float32Array>} lilies 
  * @param {number} x 
  * @param {number} y 
@@ -129,7 +129,7 @@ export function FindLocalChunks(lilies, x, y, result = []) {
 
       let chunk = lilies.get(chunkId);
       if (!chunk) {
-        chunk = CreateRandomChunk(chunkX * CHUNK_SIZE, chunkY * CHUNK_SIZE);
+        chunk = CreateRandomChunk(chunkX * CHUNK_SIZE, chunkY * CHUNK_SIZE, lilies);
         lilies.set(chunkId, chunk);
       }
 
@@ -142,17 +142,75 @@ export function FindLocalChunks(lilies, x, y, result = []) {
 }
 
 
+// Include diagonal neighbors too: two pads can be close across a corner.
+function NeighborSeeds(lilies, baseX, baseY) {
+  const chunkX = baseX / CHUNK_SIZE, chunkY = baseY / CHUNK_SIZE;
+  const left = baseX - CHUNK_DISC_RADIUS, right = baseX + CHUNK_SIZE + CHUNK_DISC_RADIUS;
+  const top = baseY - CHUNK_DISC_RADIUS, bottom = baseY + CHUNK_SIZE + CHUNK_DISC_RADIUS;
+  const seeds = [];
+  for (let dx = -1; dx <= 1; dx += 1) {
+    for (let dy = -1; dy <= 1; dy += 1) {
+      if (dx === 0 && dy === 0) continue;
+      const neighbor = lilies.get(ChunkIndex(chunkX + dx, chunkY + dy));
+      if (!neighbor) continue;
+
+      for (let i = 0; i < neighbor.length; i += LILY_STRIDE) {
+        const x = neighbor[i + LILY_OFFSET_X];
+        const y = neighbor[i + LILY_OFFSET_Y];
+        if (x >= left && x < right && y >= top && y < bottom) seeds.push([x, y]);
+      }
+    }
+  }
+
+  return seeds;
+}
+
+
 /**
- * @param {number} baseX 
- * @param {number} baseY 
+ * @param {number} baseX
+ * @param {number} baseY
+ * @param {Map<number, Float32Array>} lilies
  * @returns {Float32Array}
  */
-export function CreateRandomChunk(baseX, baseY) {
-  const sample = RandomDisc([CHUNK_SIZE - CHUNK_MARGIN*2, CHUNK_SIZE - CHUNK_MARGIN*2], CHUNK_DISC_RADIUS, CHUNK_DISC_TRIES);
+export function CreateRandomChunk(baseX, baseY, lilies = new Map()) {
+  // Grow the sampling area by one radius, then crop it back to this chunk.
+  const left = baseX - CHUNK_DISC_RADIUS, top = baseY - CHUNK_DISC_RADIUS;
+  const size = CHUNK_SIZE + 2 * CHUNK_DISC_RADIUS;
+  const nearby = NeighborSeeds(lilies, baseX, baseY);
+  const seeds = nearby.map(([x, y]) => [x - left, y - top]);
+  const sample = [];
+
+  function add(x, y, checkSpacing) {
+    // Check ownership at the precision used by the chunk buffer.
+    x = Math.fround(x);
+    y = Math.fround(y);
+    if (x < baseX || x >= baseX + CHUNK_SIZE || y < baseY || y >= baseY + CHUNK_SIZE) return;
+    if (checkSpacing) {
+      for (const point of nearby) {
+        const dx = point[0] - x, dy = point[1] - y;
+        if (dx * dx + dy * dy < CHUNK_DISC_RADIUS * CHUNK_DISC_RADIUS) return;
+      }
+    }
+    const point = [x, y];
+    sample.push(point);
+    nearby.push(point);
+  }
+
+  for (const [x, y] of RandomDisc([size, size], CHUNK_DISC_RADIUS, CHUNK_DISC_TRIES, seeds)) {
+    add(left + x, top + y, false);
+  }
+
+  // Discarded samples in the padding can leave holes. Retry against the
+  // retained pads, sampling uniformly to avoid creating a band along the edge.
+  const attempts = sample.length * CHUNK_DISC_TRIES;
+  for (let i = 0; i < attempts; i += 1) {
+    add(baseX + Math.random() * CHUNK_SIZE, baseY + Math.random() * CHUNK_SIZE, true);
+  }
+
   const chunk = new Float32Array(sample.length * LILY_STRIDE);
   let offset = 0;
   for (const [x, y] of sample) {
-    CreateLily(chunk, offset, baseX + x + CHUNK_MARGIN, baseY + y + CHUNK_MARGIN);
+    CreateLily(chunk, offset, x, y);
     offset += LILY_STRIDE;
   }
   return chunk;

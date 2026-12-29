@@ -1,0 +1,46 @@
+<!doctype html>
+<title>Chunk spacing regression check</title>
+<script src="https://cdn.jsdelivr.net/gh/kchapelier/fast-2d-poisson-disk-sampling@1.0.3/build/fast-poisson-disk-sampling.min.js"></script>
+<pre>Checking chunk spacing...</pre>
+<script type="module">
+  import {
+    CHUNK_SIZE, ChunkIndex, CreateRandomChunk, FindLocalChunks,
+    LILY_STRIDE, LILY_OFFSET_X, LILY_OFFSET_Y
+  } from "../game/map.mjs";
+
+  // Repeatable layout, isolated from the running game.
+  let seed = 33;
+  Math.random = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+
+  const origin = CreateRandomChunk(0, 0);
+  const map = new Map([[ChunkIndex(0, 0), origin]]);
+  FindLocalChunks(map, 0, 0);
+  FindLocalChunks(map, -1, CHUNK_SIZE);
+  FindLocalChunks(map, 0, 0);
+
+  const pads = [];
+  let minDistance = Infinity, nearEdge = 0;
+  for (const [id, chunk] of map) {
+    for (let i = 0; i < chunk.length; i += LILY_STRIDE) {
+      const x = chunk[i + LILY_OFFSET_X], y = chunk[i + LILY_OFFSET_Y];
+      const dx = Math.abs(x - Math.round(x / CHUNK_SIZE) * CHUNK_SIZE);
+      const dy = Math.abs(y - Math.round(y / CHUNK_SIZE) * CHUNK_SIZE);
+      if (Math.min(dx, dy) < 25) nearEdge += 1;
+      for (const pad of pads) {
+        if (id !== pad.id) minDistance = Math.min(minDistance, Math.hypot(x - pad.x, y - pad.y));
+      }
+      pads.push({ id, x, y });
+    }
+  }
+
+  // The old 25-unit margin excluded pads from about 9.5% of each chunk.
+  const fraction = nearEdge / pads.length;
+  const pass = map.get(ChunkIndex(0, 0)) === origin && Number.isFinite(minDistance)
+    && minDistance >= 175 - 0.001 && fraction > 0.05 && fraction < 0.14;
+  const summary = `Closest cross-chunk pair: ${minDistance.toFixed(3)}, pads near edges: ${(100 * fraction).toFixed(1)}%`;
+  document.querySelector("pre").textContent = (pass ? "PASS " : "FAIL ") + summary;
+  if (!pass) throw new Error(summary);
+</script>

@@ -20,13 +20,14 @@ export function RandomBearing() {
 }
 
 
-// TODO: add support for infinite map
-export function RandomDisc(shape, radius, tries) {
+export function RandomDisc(shape, radius, tries, seeds = []) {
   const p = new FastPoissonDiskSampling({
     shape: shape,
     radius: radius,
     tries: tries
   });
-  p.addPoint([1000, 1000]);
+  for (const point of seeds) {
+    p.addPoint(point);
+  }
   return p.fill();
 }
